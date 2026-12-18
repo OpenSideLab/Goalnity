@@ -1,0 +1,425 @@
+// Goalnity 데이터 모델 — docs/PRD.md 9장 기준
+// [추정] 표시는 PRD에 명시되지 않아 임의로 정한 부분입니다.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+/// 팀 레벨. 선언 순서 = 실력 순서 (±1 레벨 필터에 사용)
+/// beginner=입문, novice=초급, intermediate=중급, advanced=상급
+enum TeamLevel {
+  beginner
+  novice
+  intermediate
+  advanced
+}
+
+enum VenueType {
+  futsal
+  soccer
+}
+
+enum AvailabilityStatus {
+  available
+  reserved
+  closed
+}
+
+enum Position {
+  GK
+  DF
+  MF
+  FW
+}
+
+/// PRD의 "5v5" | "7v7" | "11v11" (Prisma enum 값은 숫자로 시작할 수 없어 접두사 사용)
+enum MatchFormat {
+  F5V5   @map("5v5")
+  F7V7   @map("7v7")
+  F11V11 @map("11v11")
+}
+
+enum MatchStatus {
+  pending
+  confirmed
+  completed
+  cancelled
+}
+
+/// 공개 매칭 공고 상태
+enum MatchPostStatus {
+  open
+  matched
+  expired
+  cancelled
+}
+
+/// 공고 신청 상태
+enum MatchApplicationStatus {
+  pending
+  accepted
+  rejected
+  withdrawn
+}
+
+/// 다이렉트 매칭 요청 상태 (PRD FR-03 방식 B)
+enum MatchRequestStatus {
+  pending
+  accepted
+  rejected
+  expired
+}
+
+/// 경기 결과 상태 (PRD FR-04 단방향 확인)
+enum MatchResultStatus {
+  submitted
+  confirmed
+  disputed
+}
+
+// ───────────────────────── 사용자 ─────────────────────────
+
+/// [추정] PRD에 User 엔티티 정의가 없어 최소 필드만 둠. 인증 방식 확정 후 확장.
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String?  @unique
+  nickname  String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  managedTeams      Team[]             @relation("TeamManager")
+  players           Player[]
+  matchParticipants MatchParticipant[]
+  createdMatchPosts MatchPost[]
+
+  @@map("users")
+}
+
+// ───────────────────────── 구장 ─────────────────────────
+
+model Venue {
+  id             String    @id @default(uuid()) @db.Uuid
+  name           String
+  address        String
+  /// 예: "서울 노원구" — 지역 확장 시 이 필드로 분리
+  region         String
+  type           VenueType
+  indoor         Boolean
+  surfaceCount   Int       @map("surface_count")
+  /// [추정] FR-01 구장 카드의 "조명 여부". 데이터 모델에는 없던 필드
+  hasLighting    Boolean   @default(false) @map("has_lighting")
+  phone          String?
+  photos         String[]
+  bookingUrl     String    @map("booking_url")
+  /// [추정] OperatingHour 타입이 정의되지 않아 JSON으로 저장 ([{ dayOfWeek, open, close }])
+  operatingHours Json      @default("[]") @map("operating_hours")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  surfaces          VenueSurface[]
+  availabilitySlots VenueAvailabilitySlot[]
+  matches           Match[]
+  matchPosts        MatchPost[]
+
+  @@index([region, type])
+  @@map("venues")
+}
+
+/// [추정] Match.surfaceId가 가리킬 대상. PRD에 정의가 없어 구장의 면(코트) 테이블을 추가
+model VenueSurface {
+  id      String @id @default(uuid()) @db.Uuid
+  venueId String @map("venue_id") @db.Uuid
+  name    String
+
+  venue             Venue                   @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  matches           Match[]
+  availabilitySlots VenueAvailabilitySlot[]
+
+  @@unique([venueId, name])
+  @@map("venue_surfaces")
+}
+
+/// 대관 현황. PRD의 VenueAvailabilitySnapshot + AvailabilitySlot을 슬롯 단위 행으로 정규화
+model VenueAvailabilitySlot {
+  id        String             @id @default(uuid()) @db.Uuid
+  venueId   String             @map("venue_id") @db.Uuid
+  /// [추정] 면 단위 현황이 제공되면 사용, 없으면 구장 전체
+  surfaceId String?            @map("surface_id") @db.Uuid
+  date      DateTime           @db.Date
+  /// "HH:mm"
+  startTime String             @map("start_time") @db.VarChar(5)
+  endTime   String             @map("end_time") @db.VarChar(5)
+  status    AvailabilityStatus
+  syncedAt  DateTime           @map("synced_at")
+
+  venue   Venue         @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  surface VenueSurface? @relation(fields: [surfaceId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, surfaceId, date, startTime])
+  @@index([venueId, date])
+  @@map("venue_availability_slots")
+}
+
+// ───────────────────────── 팀 · 선수 ─────────────────────────
+
+model Team {
+  id        String    @id @default(uuid()) @db.Uuid
+  /// 4-1장 "팀 고유번호" — 일반선수가 팀 가입 시 입력
+  code      String    @unique @db.VarChar(12)
+  name      String
+  logoUrl   String?   @map("logo_url")
+  level     TeamLevel
+  /// FR-02에서 선택 입력이라 nullable
+  region    String?
+  avgAge    Int?      @map("avg_age")
+  managerId String    @map("manager_id") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  // TeamStats (경기 결과 확정 시 갱신하는 집계 컬럼)
+  wins         Int @default(0)
+  draws        Int @default(0)
+  losses       Int @default(0)
+  goalsFor     Int @default(0) @map("goals_for")
+  goalsAgainst Int @default(0) @map("goals_against")
+  /// 승3, 무1, 패0
+  points       Int @default(0)
+
+  manager           User               @relation("TeamManager", fields: [managerId], references: [id])
+  players           Player[]
+  homeMatches       Match[]            @relation("HomeTeam")
+  awayMatches       Match[]            @relation("AwayTeam")
+  matchPosts        MatchPost[]
+  matchApplications MatchApplication[]
+  sentRequests      MatchRequest[]     @relation("RequestFromTeam")
+  receivedRequests  MatchRequest[]     @relation("RequestToTeam")
+  matchInvites      MatchInvite[]
+  matchParticipants MatchParticipant[]
+  goals             MatchGoal[]
+  submittedResults  MatchResult[]
+
+  @@index([level])
+  @@map("teams")
+}
+
+model Player {
+  id        String    @id @default(uuid()) @db.Uuid
+  /// 앱 회원이면 연동
+  userId    String?   @map("user_id") @db.Uuid
+  teamId    String    @map("team_id") @db.Uuid
+  name      String
+  number    Int?
+  position  Position?
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  // PlayerStats
+  appearances Int @default(0)
+  goals       Int @default(0)
+  assists     Int @default(0)
+  momCount    Int @default(0) @map("mom_count")
+
+  user        User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  team        Team          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  scoredGoals MatchGoal[]   @relation("GoalScorer")
+  assistGoals MatchGoal[]   @relation("GoalAssist")
+  momResults  MatchResult[]
+
+  @@unique([teamId, userId])
+  @@map("players")
+}
+
+// ───────────────────────── 매칭 ─────────────────────────
+
+/// 공개 매칭 공고 (FR-03 방식 A, 주요 플로우)
+model MatchPost {
+  id                 String          @id @default(uuid()) @db.Uuid
+  teamId             String          @map("team_id") @db.Uuid
+  createdById        String          @map("created_by_id") @db.Uuid
+  /// 필수 입력 1: 날짜
+  date               DateTime        @db.Date
+  /// 필수 입력 2: 경기 방식
+  format             MatchFormat
+  /// 선택: 희망 시간대 ("HH:mm"). 없으면 "시간 협의"
+  preferredStartTime String?         @map("preferred_start_time") @db.VarChar(5)
+  preferredEndTime   String?         @map("preferred_end_time") @db.VarChar(5)
+  /// 선택: 선호 구장. 없으면 "노원구 전체"
+  preferredVenueId   String?         @map("preferred_venue_id") @db.Uuid
+  memo               String?
+  status             MatchPostStatus @default(open)
+  /// 등록 후 24시간
+  expiresAt          DateTime        @map("expires_at")
+  /// 수락 시 생성된 매치
+  matchId            String?         @unique @map("match_id") @db.Uuid
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  team           Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy      User               @relation(fields: [createdById], references: [id])
+  preferredVenue Venue?             @relation(fields: [preferredVenueId], references: [id], onDelete: SetNull)
+  match          Match?             @relation(fields: [matchId], references: [id], onDelete: SetNull)
+  applications   MatchApplication[]
+
+  @@index([status, date, format])
+  @@map("match_posts")
+}
+
+/// 공고 신청 (여러 팀이 같은 공고에 신청 가능)
+model MatchApplication {
+  id        String                 @id @default(uuid()) @db.Uuid
+  postId    String                 @map("post_id") @db.Uuid
+  teamId    String                 @map("team_id") @db.Uuid
+  /// [추정] 신청 시 한마디
+  message   String?
+  status    MatchApplicationStatus @default(pending)
+  createdAt DateTime               @default(now()) @map("created_at")
+  updatedAt DateTime               @updatedAt @map("updated_at")
+
+  post MatchPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  team Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, teamId])
+  @@map("match_applications")
+}
+
+/// 다이렉트 매칭 요청 (FR-03 방식 B)
+model MatchRequest {
+  id         String             @id @default(uuid()) @db.Uuid
+  fromTeamId String             @map("from_team_id") @db.Uuid
+  toTeamId   String             @map("to_team_id") @db.Uuid
+  date       DateTime           @db.Date
+  format     MatchFormat
+  message    String?
+  status     MatchRequestStatus @default(pending)
+  /// 24시간 내 응답 없으면 만료
+  expiresAt  DateTime           @map("expires_at")
+  matchId    String?            @unique @map("match_id") @db.Uuid
+  createdAt  DateTime           @default(now()) @map("created_at")
+  updatedAt  DateTime           @updatedAt @map("updated_at")
+
+  fromTeam Team   @relation("RequestFromTeam", fields: [fromTeamId], references: [id], onDelete: Cascade)
+  toTeam   Team   @relation("RequestToTeam", fields: [toTeamId], references: [id], onDelete: Cascade)
+  match    Match? @relation(fields: [matchId], references: [id], onDelete: SetNull)
+
+  @@index([toTeamId, status])
+  @@map("match_requests")
+}
+
+// ───────────────────────── 매치 ─────────────────────────
+
+model Match {
+  id          String      @id @default(uuid()) @db.Uuid
+  homeTeamId  String      @map("home_team_id") @db.Uuid
+  awayTeamId  String      @map("away_team_id") @db.Uuid
+  /// [추정] 공고는 구장·시간이 선택 입력이라 매치 확정 시점엔 비어 있을 수 있음
+  venueId     String?     @map("venue_id") @db.Uuid
+  surfaceId   String?     @map("surface_id") @db.Uuid
+  /// [추정] 날짜는 항상 있고, 시각은 협의 후 채움
+  matchDate   DateTime    @map("match_date") @db.Date
+  scheduledAt DateTime?   @map("scheduled_at")
+  format      MatchFormat
+  status      MatchStatus @default(confirmed)
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  homeTeam     Team               @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeam     Team               @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  venue        Venue?             @relation(fields: [venueId], references: [id], onDelete: SetNull)
+  surface      VenueSurface?      @relation(fields: [surfaceId], references: [id], onDelete: SetNull)
+  result       MatchResult?
+  goals        MatchGoal[]
+  invites      MatchInvite[]
+  participants MatchParticipant[]
+  post         MatchPost?
+  request      MatchRequest?
+
+  @@index([homeTeamId])
+  @@index([awayTeamId])
+  @@index([matchDate])
+  @@map("matches")
+}
+
+/// 경기 결과 (스코어만 필수)
+model MatchResult {
+  id                String            @id @default(uuid()) @db.Uuid
+  matchId           String            @unique @map("match_id") @db.Uuid
+  homeScore         Int               @map("home_score")
+  awayScore         Int               @map("away_score")
+  momPlayerId       String?           @map("mom_player_id") @db.Uuid
+  /// 스코어를 먼저 입력한 팀
+  submittedByTeamId String            @map("submitted_by_team_id") @db.Uuid
+  status            MatchResultStatus @default(submitted)
+  confirmedByHome   Boolean           @default(false) @map("confirmed_by_home")
+  confirmedByAway   Boolean           @default(false) @map("confirmed_by_away")
+  /// 상대 팀 무응답 시 자동 확정 시각 (입력 후 6시간)
+  autoConfirmAt     DateTime          @map("auto_confirm_at")
+  confirmedAt       DateTime?         @map("confirmed_at")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  match           Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  momPlayer       Player? @relation(fields: [momPlayerId], references: [id], onDelete: SetNull)
+  submittedByTeam Team    @relation(fields: [submittedByTeamId], references: [id])
+
+  @@index([status, autoConfirmAt])
+  @@map("match_results")
+}
+
+/// 득점 기록. PRD의 Scorer/Assist를 골 단위 한 행으로 합침 [추정]
+model MatchGoal {
+  id             String   @id @default(uuid()) @db.Uuid
+  matchId        String   @map("match_id") @db.Uuid
+  teamId         String   @map("team_id") @db.Uuid
+  scorerPlayerId String?  @map("scorer_player_id") @db.Uuid
+  assistPlayerId String?  @map("assist_player_id") @db.Uuid
+  minute         Int?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  match  Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team   Team    @relation(fields: [teamId], references: [id])
+  scorer Player? @relation("GoalScorer", fields: [scorerPlayerId], references: [id], onDelete: SetNull)
+  assist Player? @relation("GoalAssist", fields: [assistPlayerId], references: [id], onDelete: SetNull)
+
+  @@index([matchId])
+  @@map("match_goals")
+}
+
+/// 경기 초대 링크 (매치 확정 시 자동 생성). inviteUrl은 코드로 조합하므로 저장하지 않음
+/// [추정] 참여자가 소속 팀으로 등록되도록 팀별로 하나씩 발급
+model MatchInvite {
+  id         String   @id @default(uuid()) @db.Uuid
+  matchId    String   @map("match_id") @db.Uuid
+  teamId     String   @map("team_id") @db.Uuid
+  inviteCode String   @unique @map("invite_code") @db.VarChar(16)
+  expiresAt  DateTime @map("expires_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, teamId])
+  @@map("match_invites")
+}
+
+/// 경기 참여자 (선수가 초대 링크로 자가 등록)
+model MatchParticipant {
+  id           String   @id @default(uuid()) @db.Uuid
+  matchId      String   @map("match_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  teamId       String   @map("team_id") @db.Uuid
+  registeredAt DateTime @default(now()) @map("registered_at")
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  team  Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, userId])
+  @@map("match_participants")
+}

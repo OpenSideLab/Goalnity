@@ -224,6 +224,7 @@ Goalnity는 아마추어 축구 동호인을 위한 **팀 매칭 및 구장 현�
 **최소 필수 입력 원칙** — 처음부터 모든 정보를 요구하지 않고, 단계적으로 채워나갈 수 있도록 설계
 
 - 팀 생성 시 필수 입력: **팀명, 레벨(입문/초급/중급/상급)** 2가지만
+  - 시스템 코드 값: 입문 `beginner` · 초급 `novice` · 중급 `intermediate` · 상급 `advanced` (이 순서가 실력 순서이며 ±1 레벨 필터의 기준)
   - 로고, 활동 지역, 연락처 등은 선택 사항으로 나중에 추가 가능
 - 선수 등록: **이름만 필수**, 나머지(포지션·등번호·연락처)는 선택
   - 선수 없이도 팀 생성 및 매칭 가능 (인원만 입력)
@@ -366,7 +367,8 @@ interface Team {
   createdAt: string;
 }
 
-type TeamLevel = "beginner" | "amateur" | "intermediate" | "advanced";
+// 입문 | 초급 | 중급 | 상급 (선언 순서 = 실력 순서, FR-02 참고)
+type TeamLevel = "beginner" | "novice" | "intermediate" | "advanced";
 
 interface Player {
   id: string;
@@ -379,6 +381,42 @@ interface Player {
 }
 
 type Position = "GK" | "DF" | "MF" | "FW";
+
+// 공개 매칭 공고 (FR-03 방식 A)
+interface MatchPost {
+  id: string;
+  teamId: string;                      // 공고 등록 팀
+  date: string;                        // 필수: 경기 날짜
+  format: MatchFormat;                 // 필수: 경기 방식
+  preferredStartTime?: string;         // 선택: "HH:mm", 없으면 "시간 협의"
+  preferredEndTime?: string;
+  preferredVenueId?: string;           // 선택: 없으면 "노원구 전체"
+  memo?: string;
+  status: "open" | "matched" | "expired" | "cancelled";
+  expiresAt: string;                   // 등록 후 24시간
+  matchId?: string;                    // 수락으로 확정된 매치
+}
+
+// 공고 신청 (한 공고에 여러 팀 신청 가능, 팀당 1회)
+interface MatchApplication {
+  id: string;
+  postId: string;
+  teamId: string;                      // 신청 팀
+  message?: string;
+  status: "pending" | "accepted" | "rejected" | "withdrawn";
+}
+
+// 다이렉트 매칭 요청 (FR-03 방식 B)
+interface MatchRequest {
+  id: string;
+  fromTeamId: string;
+  toTeamId: string;
+  date: string;
+  format: MatchFormat;
+  status: "pending" | "accepted" | "rejected" | "expired";
+  expiresAt: string;                   // 요청 후 24시간
+  matchId?: string;
+}
 
 // 매치
 interface Match {
@@ -542,13 +580,32 @@ interface PlayerStats {
 | POST | `/api/teams/:id/players` | 선수 추가 |
 | DELETE | `/api/teams/:id/players/:pid` | 선수 삭제 |
 
-#### 매칭
+#### 매칭 공고 (공개 공고형, 주요 플로우)
 
 | Method | Endpoint | 설명 |
 |--------|----------|------|
-| GET | `/api/matches/search` | 조건별 매칭 가능 팀 검색 |
-| POST | `/api/matches/request` | 매칭 요청 발송 |
-| PUT | `/api/matches/:id/accept` | 매칭 수락 |
+| GET | `/api/match-posts` | 매칭 보드 (필터: `level`, `levelRange`(기본 1), `date`, `format`) |
+| POST | `/api/match-posts` | 공고 등록 (필수: 날짜, 경기 방식 / 선택: 시간대, 선호 구장, 메모) |
+| GET | `/api/match-posts/:id` | 공고 상세 |
+| DELETE | `/api/match-posts/:id` | 공고 취소 (등록 팀 매니저) |
+| POST | `/api/match-posts/:id/applications` | 공고에 매칭 신청 |
+| GET | `/api/match-posts/:id/applications` | 신청 팀 목록 (등록 팀 매니저) |
+| PUT | `/api/match-posts/:id/applications/:applicationId/accept` | 신청 수락 → 나머지 신청 자동 거절, 매치 확정 |
+
+#### 다이렉트 매칭 요청
+
+| Method | Endpoint | 설명 |
+|--------|----------|------|
+| GET | `/api/matches/search` | 조건별 매칭 가능 팀 검색 (필터: `level`, `levelRange`, `region`) |
+| POST | `/api/match-requests` | 특정 팀에 매칭 요청 발송 |
+| PUT | `/api/match-requests/:id/accept` | 요청 수락 → 매치 확정 |
+| PUT | `/api/match-requests/:id/reject` | 요청 거절 |
+
+#### 매치
+
+| Method | Endpoint | 설명 |
+|--------|----------|------|
+| GET | `/api/matches/:id` | 매치 상세 |
 | GET | `/api/matches/:id/invite` | 경기 초대 링크 조회 (매치 확정 시 자동 생성) |
 | POST | `/api/matches/:id/join` | 초대 링크로 경기 참여 등록 |
 | PUT | `/api/matches/:id/result` | 경기 결과 입력 (스코어 필수, 득점자 선택) |

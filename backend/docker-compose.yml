@@ -1,0 +1,15 @@
+# 로컬 개발용 PostgreSQL
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: goalnity
+      POSTGRES_PASSWORD: goalnity
+      POSTGRES_DB: goalnity
+    ports:
+      - '5432:5432'
+    volumes:
+      - goalnity-db:/var/lib/postgresql/data
+
+volumes:
+  goalnity-db:

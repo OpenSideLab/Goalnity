@@ -7,3 +7,6 @@ build/
 .next/
 *.log
 .DS_Store
+
+# Prisma 생성 클라이언트 (npm install 시 postinstall로 생성)
+backend/src/generated/
