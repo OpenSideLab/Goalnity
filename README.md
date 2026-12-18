@@ -63,23 +63,22 @@ Goalnity/
 
 ---
 
-## 기여하기
+## 개발 흐름
 
-Goalnity는 오픈소스 프로젝트입니다. 기여를 환영합니다!
-
-1. 이 저장소를 Fork 합니다
-2. 새 브랜치를 생성합니다 (`git checkout -b feature/새기능`)
-3. 변경사항을 커밋합니다 (`git commit -m 'feat: 새기능 추가'`)
-4. 브랜치에 Push 합니다 (`git push origin feature/새기능`)
-5. Pull Request를 생성합니다
+1. `main`에서 새 브랜치를 생성합니다 (`git checkout -b feature/새기능`)
+2. 변경사항을 커밋합니다 (`git commit -m 'feat: 새기능 추가'`)
+3. 브랜치에 Push 합니다 (`git push origin feature/새기능`)
+4. Pull Request를 생성합니다
 
 버그 리포트나 기능 제안은 [Issues](https://github.com/OpenSideLab/Goalnity/issues)를 이용해 주세요.
 
 ---
 
-## 라이선스
+## 저작권
 
-이 프로젝트는 [MIT License](LICENSE) 하에 배포됩니다.
+Copyright © OpenSideLab. All rights reserved.
+
+이 저장소의 코드와 문서는 오픈소스 라이선스로 배포되지 않습니다. 허가 없이 복제, 수정, 배포, 상업적으로 이용할 수 없습니다.
 
 ---
 
